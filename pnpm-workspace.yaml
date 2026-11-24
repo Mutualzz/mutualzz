@@ -39,6 +39,7 @@ allowBuilds:
   canvas: true
   electron: true
   esbuild: true
+  ffmpeg-static: true
   keytar: true
   mediasoup: true
   "@roamhq/wrtc": true
