@@ -67,3 +67,6 @@
 [submodule "packages/themes"]
 	path = packages/themes
 	url = https://git.mutualzz.com/mutualzz/themes.git
+[submodule "rust"]
+	path = rust
+	url = https://git.mutualzz.com/mutualzz/rust.git
