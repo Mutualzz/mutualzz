@@ -77,6 +77,12 @@ jobs:
       - name: Server tests
         run: pnpm --filter @mutualzz/server test
 
+      - name: Pull test images
+        run: |
+          docker pull --quiet postgres:17
+          docker pull --quiet redis:8
+          docker pull --quiet rabbitmq:4.1.8-management
+
       - name: Server integration tests
         run: pnpm --filter @mutualzz/server test:integration
 
