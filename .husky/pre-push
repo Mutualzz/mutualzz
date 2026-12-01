@@ -1,1 +1,1 @@
-# pnpm typecheck
+pnpm turbo run typecheck --ui=stream --filter=@mutualzz/server --filter=@mutualzz/voice --filter=@mutualzz/app

@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Init only needed submodules
+        run: |
+          git submodule update --init --jobs 8 \
+            ./apps/app \
+            ./apps/server \
+            ./apps/voice \
+            ./packages/types \
+            ./packages/logger \
+            ./packages/color-picker \
+            ./packages/contexify \
+            ./packages/ui-core \
+            ./packages/ui-web \
+            ./packages/validators \
+            ./packages/bitfield \
+            ./packages/client \
+            ./packages/themes \
+            ./packages/i18n \
+            ./tooling/eslint-config
+
+      - name: Stub lockfile file deps (mobile not checked out)
+        run: bash .github/scripts/ensure-pnpm-file-deps.sh
+
+      - name: Install dependencies
+        run: >
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter @mutualzz/server...
+          --filter @mutualzz/voice...
+          --filter @mutualzz/app...
+
+      - name: Build packages
+        run: >
+          pnpm turbo run build --ui=stream
+          --filter='@mutualzz/server^...'
+          --filter='@mutualzz/voice^...'
+          --filter='@mutualzz/app^...'
+
+      - name: Typecheck
+        run: >
+          pnpm turbo run typecheck --ui=stream
+          --filter=@mutualzz/server
+          --filter=@mutualzz/voice
+          --filter=@mutualzz/app
+
+      - name: Server tests
+        run: pnpm --filter @mutualzz/server test
+
+      - name: Server integration tests
+        run: pnpm --filter @mutualzz/server test:integration
+
+      - name: UI tests
+        run: pnpm --filter @mutualzz/ui-web test

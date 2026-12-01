@@ -349,6 +349,11 @@ jobs:
           VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
         run: pnpm exec electron-vite build
 
+      - name: Build MediaRemote adapter (macOS)
+        if: matrix.platform == 'macos-latest'
+        working-directory: apps/app
+        run: bash scripts/build-mediaremote.sh
+
       - name: Download updater binaries
         uses: actions/download-artifact@v4
         with:
