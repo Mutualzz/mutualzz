@@ -253,9 +253,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          fetch-depth: 0
 
-      - name: Init bridge submodule (for version)
-        run: git submodule update --init ./apps/mc-bridge
+      - name: Init submodules (for version and notes)
+        run: git submodule update --init ./apps/mc-bridge ./apps/mc-voice
 
       - name: Download Minecraft artifacts
         uses: actions/download-artifact@v4
@@ -268,11 +269,11 @@ jobs:
           OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
         run: |
           VERSION=$(grep -E '^\s*version\s*=' apps/mc-bridge/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          if [ -f CHANGELOG.md ]; then
-            head -c 65000 CHANGELOG.md > notes.md
-          else
-            echo "Official Mutualzz Bridge (Paper/Spigot 1.18.2+) + Mutualzz Voice (Fabric / NeoForge / Forge) jars." > notes.md
-          fi
+          {
+            echo "Official Mutualzz Bridge (Paper/Spigot 1.18.2+) + Mutualzz Voice (Fabric / NeoForge / Forge) jars."
+            echo
+            node .github/scripts/release-notes.mjs minecraft-v "$VERSION" apps/mc-bridge apps/mc-voice || echo "::warning::Release notes failed" >&2
+          } > notes.md
           bash .github/scripts/official-release.sh "minecraft-v$VERSION" "Mutualzz Minecraft v$VERSION" notes.md \
             release/mutualzz-bridge-*.jar release/mutualzz-voice-*.jar
 

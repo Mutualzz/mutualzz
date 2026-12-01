@@ -13,6 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  report-start:
+    name: Report start to Forgejo
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report
+        env:
+          OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
+        run: bash .github/scripts/forgejo-status.sh pending
   check:
     name: Typecheck and test
     runs-on: ubuntu-latest
@@ -88,3 +98,16 @@ jobs:
 
       - name: UI tests
         run: pnpm --filter @mutualzz/ui-web test
+
+  report-result:
+    name: Report result to Forgejo
+    needs: [report-start, check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report
+        env:
+          OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
+        run: bash .github/scripts/forgejo-status.sh ${{ needs.check.result }}
