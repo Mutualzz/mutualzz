@@ -7,6 +7,10 @@ on:
         description: Build and publish Linux too
         type: boolean
         default: true
+      include_macos:
+        description: Build and publish macOS too
+        type: boolean
+        default: true
 
 concurrency:
   group: release-desktop-rust-${{ github.ref }}
@@ -32,7 +36,9 @@ jobs:
       targets: >-
         [
           { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "artifact": "updater-windows-x64" },
-          { "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "artifact": "updater-linux-x64" }
+          { "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "artifact": "updater-linux-x64" },
+          { "os": "macos-latest", "target": "x86_64-apple-darwin", "artifact": "updater-macos-x64" },
+          { "os": "macos-latest", "target": "aarch64-apple-darwin", "artifact": "updater-macos-arm64" }
         ]
 
   build-windows:
@@ -278,13 +284,154 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-macos:
+    name: Build Rust app (macOS)
+    needs: [build-updater]
+    if: ${{ inputs.include_macos }}
+    runs-on: macos-latest
+    timeout-minutes: 240
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init only needed submodules
+        run: git submodule update --init --jobs 4 ./rust ./apps/app
+
+      - name: Check server URLs
+        env:
+          MUTUALZZ_API_URL: ${{ secrets.VITE_API_URL }}
+          MUTUALZZ_GATEWAY_URL: ${{ secrets.VITE_WS_URL }}
+          MUTUALZZ_CDN_URL: ${{ secrets.VITE_CDN_URL }}
+        run: |
+          for name in MUTUALZZ_API_URL MUTUALZZ_GATEWAY_URL MUTUALZZ_CDN_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is empty, the build would talk to localhost"
+              exit 1
+            fi
+          done
+
+      - name: Install Rust toolchain
+        working-directory: rust
+        run: |
+          CHANNEL=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          if [[ -z "$CHANNEL" ]]; then
+            echo "::error::No channel in rust/rust-toolchain.toml"
+            exit 1
+          fi
+          rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --component clippy --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup show active-toolchain
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: release-macos
+
+      - name: Build
+        working-directory: rust
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          MUTUALZZ_API_URL: ${{ secrets.VITE_API_URL }}
+          MUTUALZZ_GATEWAY_URL: ${{ secrets.VITE_WS_URL }}
+          MUTUALZZ_CDN_URL: ${{ secrets.VITE_CDN_URL }}
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --profile release -p mutualzz-desktop --target "$target" --locked
+          done
+
+      - name: List linked libraries
+        run: otool -L rust/target/aarch64-apple-darwin/release/mutualzz
+
+      - name: Download updater binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: updater-macos-*
+          path: updater-bins/
+          merge-multiple: true
+
+      - name: Place updater binary
+        run: |
+          set -euo pipefail
+          for file in updater-macos-x64 updater-macos-arm64 updater-version.txt; do
+            if [[ ! -f "updater-bins/$file" ]]; then
+              echo "::error::$file missing from the updater artifacts"
+              exit 1
+            fi
+          done
+          mkdir -p apps/app/resources
+          lipo -create updater-bins/updater-macos-x64 updater-bins/updater-macos-arm64 -output apps/app/resources/updater
+          chmod +x apps/app/resources/updater
+          cp updater-bins/updater-version.txt apps/app/resources/updater-version.txt
+
+      - name: Setup macOS keychain
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "build-keychain-password" "$KEYCHAIN_PATH"
+          security unlock-keychain -p "build-keychain-password" "$KEYCHAIN_PATH"
+          security set-keychain-settings -t 21600 "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/certificate.p12" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "build-keychain-password" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "$HOME/Library/Keychains/login.keychain-db"
+          security default-keychain -s "$KEYCHAIN_PATH"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install packaging dependencies
+        run: npm install --prefix apps/app/scripts --no-save --no-package-lock archiver@7
+
+      - name: Assemble, sign and notarize package
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: node apps/app/scripts/assemble-rust-release.mjs mac
+
+      - name: Cleanup keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+
+      - name: Read version
+        id: version
+        run: echo "version=$(tr -d '[:space:]' < apps/app/release-rust/app-version.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rust-macos
+          path: |
+            apps/app/release-rust/*.zip
+            apps/app/release-rust/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
   publish-r2:
     name: Upload to R2
-    needs: [build-windows, build-linux]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') }}
+    needs: [build-windows, build-linux, build-macos]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
       has_linux: ${{ steps.manifest.outputs.has_linux }}
+      has_macos: ${{ steps.manifest.outputs.has_macos }}
 
     steps:
       - uses: actions/checkout@v4
@@ -312,12 +459,21 @@ jobs:
           name: release-rust-linux
           path: release-rust/linux/
 
+      - name: Download macOS artifacts
+        if: ${{ needs.build-macos.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: release-rust-macos
+          path: release-rust/macos/
+
       - name: Generate latest-rust.json
         id: manifest
         env:
           VERSION: ${{ needs.build-windows.outputs.version }}
           LINUX_VERSION: ${{ needs.build-linux.outputs.version }}
           HAS_LINUX: ${{ needs.build-linux.result == 'success' }}
+          MACOS_VERSION: ${{ needs.build-macos.outputs.version }}
+          HAS_MACOS: ${{ needs.build-macos.result == 'success' }}
         run: |
           set -euo pipefail
           ls -laR release-rust/
@@ -327,6 +483,10 @@ jobs:
           fi
           if [[ "$HAS_LINUX" == "true" && "$LINUX_VERSION" != "$VERSION" ]]; then
             echo "::error::Linux built $LINUX_VERSION but Windows built $VERSION"
+            exit 1
+          fi
+          if [[ "$HAS_MACOS" == "true" && "$MACOS_VERSION" != "$VERSION" ]]; then
+            echo "::error::macOS built $MACOS_VERSION but Windows built $VERSION"
             exit 1
           fi
 
@@ -361,16 +521,23 @@ jobs:
           if [[ "$HAS_LINUX" == "true" ]]; then
             LINUX_ASSET=$(asset_json linux "Mutualzz-rust-linux-x64-${VERSION}.zip")
           fi
+          MACOS_ASSET=null
+          if [[ "$HAS_MACOS" == "true" ]]; then
+            MACOS_ASSET=$(asset_json macos "Mutualzz-rust-mac-universal-${VERSION}.zip")
+          fi
 
           jq -n \
             --arg version "$VERSION" \
             --argjson windows "$WINDOWS_ASSET" \
             --argjson linux "$LINUX_ASSET" \
+            --argjson macos "$MACOS_ASSET" \
             '{version: $version, win: {x64: $windows}}
-              + (if $linux == null then {} else {linux: {debian: $linux, appimage: $linux, rpm: $linux, pacman: $linux}} end)' \
+              + (if $linux == null then {} else {linux: {debian: $linux, appimage: $linux, rpm: $linux, pacman: $linux}} end)
+              + (if $macos == null then {} else {osx: {universal: $macos}} end)' \
             > release-rust/latest-rust.json
           cat release-rust/latest-rust.json
           echo "has_linux=$HAS_LINUX" >> "$GITHUB_OUTPUT"
+          echo "has_macos=$HAS_MACOS" >> "$GITHUB_OUTPUT"
 
       - name: Install R2 upload dependencies
         run: |
@@ -385,10 +552,14 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           VERSION: ${{ needs.build-windows.outputs.version }}
           HAS_LINUX: ${{ steps.manifest.outputs.has_linux }}
+          HAS_MACOS: ${{ steps.manifest.outputs.has_macos }}
         run: |
           FILES=(--file "windows/Mutualzz-rust-win-x64-${VERSION}.zip")
           if [[ "$HAS_LINUX" == "true" ]]; then
             FILES+=(--file "linux/Mutualzz-rust-linux-x64-${VERSION}.zip")
+          fi
+          if [[ "$HAS_MACOS" == "true" ]]; then
+            FILES+=(--file "macos/Mutualzz-rust-mac-universal-${VERSION}.zip")
           fi
           node apps/app/scripts/upload-r2.mjs release-rust release-rust/latest-rust.json \
             --prefix releases/rust \
@@ -421,6 +592,7 @@ jobs:
           OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
           VERSION: ${{ needs.build-windows.outputs.version }}
           HAS_LINUX: ${{ needs.publish-r2.outputs.has_linux }}
+          HAS_MACOS: ${{ needs.publish-r2.outputs.has_macos }}
         run: |
           R2="https://proxy.mutualzz.com/releases/rust"
           {
@@ -429,6 +601,9 @@ jobs:
             echo "- **Windows:** [Zip]($R2/Mutualzz-rust-win-x64-$VERSION.zip)"
             if [[ "$HAS_LINUX" == "true" ]]; then
               echo "- **Linux:** [Zip]($R2/Mutualzz-rust-linux-x64-$VERSION.zip)"
+            fi
+            if [[ "$HAS_MACOS" == "true" ]]; then
+              echo "- **macOS:** [Zip]($R2/Mutualzz-rust-mac-universal-$VERSION.zip)"
             fi
           } > notes.md
           bash .github/scripts/official-release.sh "desktop-rust-v$VERSION" "Mutualzz Desktop (Rust) v$VERSION" notes.md
