@@ -5,14 +5,29 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const [prefix, version, ...submodules] = process.argv.slice(2);
 const currentTag = `${prefix}${version}`;
 
-const previousTag = git(
-  "describe",
-  "--tags",
-  "--abbrev=0",
-  `--match=${prefix}*`,
-  `--exclude=${currentTag}`,
-  "HEAD",
-);
+const findPreviousTag = () => {
+  try {
+    return git(
+      "describe",
+      "--tags",
+      "--abbrev=0",
+      `--match=${prefix}*`,
+      `--exclude=${currentTag}`,
+      "HEAD",
+    );
+  } catch {
+    return null;
+  }
+};
+
+const previousTag = findPreviousTag();
+
+if (!previousTag) {
+  console.log("## What's new\n");
+  console.log("- First release");
+  console.log();
+  process.exit(0);
+}
 
 const commitAt = (revision, submodule) =>
   git("rev-parse", `${revision}:${submodule}`);

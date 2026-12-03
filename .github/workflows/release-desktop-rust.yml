@@ -1,0 +1,263 @@
+name: Release Desktop (Rust)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-desktop-rust-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  assert-master:
+    name: Require master
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if not master
+        run: |
+          if [[ "${{ github.ref }}" != "refs/heads/master" ]]; then
+            echo "::error::Releases must be dispatched from master (got ${{ github.ref }})"
+            exit 1
+          fi
+
+  build-updater:
+    name: Build Updater
+    needs: [assert-master]
+    uses: ./.github/workflows/build-updater.yml
+    with:
+      targets: >-
+        [
+          { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "artifact": "updater-windows-x64" }
+        ]
+
+  build-windows:
+    name: Build Rust app (Windows)
+    needs: [build-updater]
+    runs-on: windows-latest
+    timeout-minutes: 240
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Allow long paths
+        run: git config --system core.longpaths true
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init only needed submodules
+        shell: bash
+        run: git submodule update --init --jobs 4 ./rust ./apps/app
+
+      - name: Check server URLs
+        shell: bash
+        env:
+          MUTUALZZ_API_URL: ${{ secrets.VITE_API_URL }}
+          MUTUALZZ_GATEWAY_URL: ${{ secrets.VITE_WS_URL }}
+          MUTUALZZ_CDN_URL: ${{ secrets.VITE_CDN_URL }}
+        run: |
+          for name in MUTUALZZ_API_URL MUTUALZZ_GATEWAY_URL MUTUALZZ_CDN_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is empty, the build would talk to localhost"
+              exit 1
+            fi
+          done
+
+      - name: Install Rust toolchain
+        working-directory: rust
+        shell: bash
+        run: |
+          CHANNEL=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          if [[ -z "$CHANNEL" ]]; then
+            echo "::error::No channel in rust/rust-toolchain.toml"
+            exit 1
+          fi
+          rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+          rustup show active-toolchain
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: release-windows
+
+      - name: Build
+        working-directory: rust
+        env:
+          MUTUALZZ_API_URL: ${{ secrets.VITE_API_URL }}
+          MUTUALZZ_GATEWAY_URL: ${{ secrets.VITE_WS_URL }}
+          MUTUALZZ_CDN_URL: ${{ secrets.VITE_CDN_URL }}
+        run: cargo build --profile release -p mutualzz-desktop --target x86_64-pc-windows-msvc --locked
+
+      - name: Download updater binary
+        uses: actions/download-artifact@v4
+        with:
+          name: updater-windows-x64
+          path: updater-bins/
+
+      - name: Place updater binary
+        shell: bash
+        run: |
+          for file in updater-windows-x64.exe updater-version.txt; do
+            if [[ ! -f "updater-bins/$file" ]]; then
+              echo "::error::$file missing from the updater artifact"
+              exit 1
+            fi
+          done
+          mkdir -p apps/app/resources
+          cp updater-bins/updater-windows-x64.exe apps/app/resources/Update.exe
+          cp updater-bins/updater-version.txt apps/app/resources/updater-version.txt
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install packaging dependencies
+        shell: bash
+        run: npm install --prefix apps/app/scripts --no-save --no-package-lock archiver@7
+
+      - name: Assemble package
+        shell: bash
+        env:
+          MUTUALZZ_RUST_EXE: ${{ github.workspace }}/rust/target/x86_64-pc-windows-msvc/release/mutualzz.exe
+        run: node apps/app/scripts/assemble-rust-release.mjs win
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: echo "version=$(tr -d '[:space:]' < apps/app/release-rust/app-version.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rust-windows
+          path: |
+            apps/app/release-rust/*.zip
+            apps/app/release-rust/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-r2:
+    name: Upload to R2
+    needs: [build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Init app submodule (for the upload script)
+        run: git submodule update --init ./apps/app
+
+      - name: Download Rust artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-rust-windows
+          path: release-rust/
+
+      - name: Generate latest-rust.json
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -lah release-rust/
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::No version from the build job"
+            exit 1
+          fi
+
+          MANIFEST=release-rust/manifest.json
+          PACKAGE="Mutualzz-rust-win-x64-${VERSION}.zip"
+          if [[ ! -f "release-rust/$PACKAGE" ]]; then
+            echo "::error::$PACKAGE missing"
+            exit 1
+          fi
+
+          EXPECTED=$(jq -r '.checksums.packagePath // empty' "$MANIFEST")
+          ACTUAL=$(sha256sum "release-rust/$PACKAGE" | awk '{print $1}')
+          UPDATER_VERSION=$(jq -r '.updaterVersion // empty' "$MANIFEST")
+          if [[ -z "$EXPECTED" || -z "$ACTUAL" || "$EXPECTED" != "$ACTUAL" ]]; then
+            echo "::error::Package hash is empty or does not match (manifest '$EXPECTED', file '$ACTUAL')"
+            exit 1
+          fi
+          if [[ -z "$UPDATER_VERSION" ]]; then
+            echo "::error::No updater version in the build manifest"
+            exit 1
+          fi
+
+          jq -n \
+            --arg version "$VERSION" \
+            --arg packageUrl "https://proxy.mutualzz.com/releases/rust/$PACKAGE" \
+            --arg packageSha256 "$ACTUAL" \
+            --arg updaterVersion "$UPDATER_VERSION" \
+            '{
+              version: $version,
+              win: {
+                x64: {
+                  packageUrl: $packageUrl,
+                  packageSha256: $packageSha256,
+                  updaterVersion: $updaterVersion
+                }
+              }
+            }' > release-rust/latest-rust.json
+          cat release-rust/latest-rust.json
+
+      - name: Install R2 upload dependencies
+        run: |
+          npm install -g wrangler @aws-sdk/client-s3 @aws-sdk/lib-storage
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+
+      - name: Upload to R2
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          node apps/app/scripts/upload-r2.mjs release-rust release-rust/latest-rust.json \
+            --prefix releases/rust \
+            --file "Mutualzz-rust-win-x64-${VERSION}.zip"
+
+  official-release:
+    name: Create Official Release
+    needs: [build-windows, publish-r2]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Init rust submodule (for notes)
+        run: git submodule update --init ./rust
+
+      - name: Create official release
+        env:
+          OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          R2="https://proxy.mutualzz.com/releases/rust"
+          {
+            node .github/scripts/release-notes.mjs desktop-rust-v "$VERSION" rust || echo "::warning::Release notes failed" >&2
+            echo "## Downloads"
+            echo "- **Windows:** [Zip]($R2/Mutualzz-rust-win-x64-$VERSION.zip)"
+          } > notes.md
+          bash .github/scripts/official-release.sh "desktop-rust-v$VERSION" "Mutualzz Desktop (Rust) v$VERSION" notes.md
