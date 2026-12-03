@@ -533,6 +533,22 @@ jobs:
           MACOS_ASSET=null
           if [[ "$HAS_MACOS" == "true" ]]; then
             MACOS_ASSET=$(asset_json macos "Mutualzz-rust-mac-universal-${VERSION}.zip")
+            MACOS_DMG="Mutualzz-rust-mac-universal-${VERSION}.dmg"
+            if [[ ! -f "release-rust/macos/$MACOS_DMG" ]]; then
+              echo "::error::$MACOS_DMG missing"
+              exit 1
+            fi
+            DMG_EXPECTED=$(jq -r '.checksums.setupPath // empty' release-rust/macos/manifest.json)
+            DMG_ACTUAL=$(sha256sum "release-rust/macos/$MACOS_DMG" | awk '{print $1}')
+            if [[ -z "$DMG_EXPECTED" || "$DMG_EXPECTED" != "$DMG_ACTUAL" ]]; then
+              echo "::error::$MACOS_DMG hash is empty or does not match (manifest '$DMG_EXPECTED', file '$DMG_ACTUAL')"
+              exit 1
+            fi
+            MACOS_ASSET=$(jq -n \
+              --argjson asset "$MACOS_ASSET" \
+              --arg setupUrl "https://proxy.mutualzz.com/releases/rust/$MACOS_DMG" \
+              --arg setupSha256 "$DMG_ACTUAL" \
+              '$asset + {setupUrl: $setupUrl, setupSha256: $setupSha256}')
           fi
 
           jq -n \
