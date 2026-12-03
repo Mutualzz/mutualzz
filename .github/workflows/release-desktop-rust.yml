@@ -2,6 +2,11 @@ name: Release Desktop (Rust)
 
 on:
   workflow_dispatch:
+    inputs:
+      include_linux:
+        description: Build and publish Linux too
+        type: boolean
+        default: true
 
 concurrency:
   group: release-desktop-rust-${{ github.ref }}
@@ -26,7 +31,8 @@ jobs:
     with:
       targets: >-
         [
-          { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "artifact": "updater-windows-x64" }
+          { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "artifact": "updater-windows-x64" },
+          { "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "artifact": "updater-linux-x64" }
         ]
 
   build-windows:
@@ -138,10 +144,145 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-linux:
+    name: Build Rust app (Linux)
+    needs: [build-updater]
+    if: ${{ inputs.include_linux }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init only needed submodules
+        run: git submodule update --init --jobs 4 ./rust ./apps/app
+
+      - name: Check server URLs
+        env:
+          MUTUALZZ_API_URL: ${{ secrets.VITE_API_URL }}
+          MUTUALZZ_GATEWAY_URL: ${{ secrets.VITE_WS_URL }}
+          MUTUALZZ_CDN_URL: ${{ secrets.VITE_CDN_URL }}
+        run: |
+          for name in MUTUALZZ_API_URL MUTUALZZ_GATEWAY_URL MUTUALZZ_CDN_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is empty, the build would talk to localhost"
+              exit 1
+            fi
+          done
+
+      - name: Install clang 21 and system libraries
+        run: |
+          set -euo pipefail
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/llvm.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-21 \
+            pkg-config \
+            nasm \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libasound2-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxss-dev
+          clang-21 --version
+
+      - name: Install Rust toolchain
+        working-directory: rust
+        run: |
+          CHANNEL=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          if [[ -z "$CHANNEL" ]]; then
+            echo "::error::No channel in rust/rust-toolchain.toml"
+            exit 1
+          fi
+          rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustup show active-toolchain
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: release-linux
+
+      - name: Build
+        working-directory: rust
+        env:
+          CC: clang-21
+          CXX: clang++-21
+          MUTUALZZ_API_URL: ${{ secrets.VITE_API_URL }}
+          MUTUALZZ_GATEWAY_URL: ${{ secrets.VITE_WS_URL }}
+          MUTUALZZ_CDN_URL: ${{ secrets.VITE_CDN_URL }}
+        run: cargo build --profile release -p mutualzz-desktop --target x86_64-unknown-linux-gnu --locked
+
+      - name: List linked libraries
+        run: ldd rust/target/x86_64-unknown-linux-gnu/release/mutualzz
+
+      - name: Download updater binary
+        uses: actions/download-artifact@v4
+        with:
+          name: updater-linux-x64
+          path: updater-bins/
+
+      - name: Place updater binary
+        run: |
+          for file in updater-linux-x64 updater-version.txt; do
+            if [[ ! -f "updater-bins/$file" ]]; then
+              echo "::error::$file missing from the updater artifact"
+              exit 1
+            fi
+          done
+          mkdir -p apps/app/resources
+          cp updater-bins/updater-linux-x64 apps/app/resources/updater
+          chmod +x apps/app/resources/updater
+          cp updater-bins/updater-version.txt apps/app/resources/updater-version.txt
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install packaging dependencies
+        run: npm install --prefix apps/app/scripts --no-save --no-package-lock archiver@7
+
+      - name: Assemble package
+        env:
+          MUTUALZZ_RUST_EXE: ${{ github.workspace }}/rust/target/x86_64-unknown-linux-gnu/release/mutualzz
+        run: node apps/app/scripts/assemble-rust-release.mjs linux
+
+      - name: Read version
+        id: version
+        run: echo "version=$(tr -d '[:space:]' < apps/app/release-rust/app-version.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rust-linux
+          path: |
+            apps/app/release-rust/*.zip
+            apps/app/release-rust/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
   publish-r2:
     name: Upload to R2
-    needs: [build-windows]
+    needs: [build-windows, build-linux]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') }}
     runs-on: ubuntu-latest
+    outputs:
+      has_linux: ${{ steps.manifest.outputs.has_linux }}
 
     steps:
       - uses: actions/checkout@v4
@@ -156,59 +297,78 @@ jobs:
       - name: Init app submodule (for the upload script)
         run: git submodule update --init ./apps/app
 
-      - name: Download Rust artifacts
+      - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
           name: release-rust-windows
-          path: release-rust/
+          path: release-rust/windows/
+
+      - name: Download Linux artifacts
+        if: ${{ needs.build-linux.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: release-rust-linux
+          path: release-rust/linux/
 
       - name: Generate latest-rust.json
-        shell: bash
+        id: manifest
         env:
           VERSION: ${{ needs.build-windows.outputs.version }}
+          LINUX_VERSION: ${{ needs.build-linux.outputs.version }}
+          HAS_LINUX: ${{ needs.build-linux.result == 'success' }}
         run: |
           set -euo pipefail
-          ls -lah release-rust/
+          ls -laR release-rust/
           if [[ -z "$VERSION" ]]; then
-            echo "::error::No version from the build job"
+            echo "::error::No version from the Windows build"
+            exit 1
+          fi
+          if [[ "$HAS_LINUX" == "true" && "$LINUX_VERSION" != "$VERSION" ]]; then
+            echo "::error::Linux built $LINUX_VERSION but Windows built $VERSION"
             exit 1
           fi
 
-          MANIFEST=release-rust/manifest.json
-          PACKAGE="Mutualzz-rust-win-x64-${VERSION}.zip"
-          if [[ ! -f "release-rust/$PACKAGE" ]]; then
-            echo "::error::$PACKAGE missing"
-            exit 1
-          fi
+          asset_json() {
+            local folder="$1" package="$2"
+            local manifest="release-rust/$folder/manifest.json"
+            if [[ ! -f "release-rust/$folder/$package" ]]; then
+              echo "::error::$package missing" >&2
+              return 1
+            fi
+            local expected actual updater_version
+            expected=$(jq -r '.checksums.packagePath // empty' "$manifest")
+            actual=$(sha256sum "release-rust/$folder/$package" | awk '{print $1}')
+            updater_version=$(jq -r '.updaterVersion // empty' "$manifest")
+            if [[ -z "$expected" || -z "$actual" || "$expected" != "$actual" ]]; then
+              echo "::error::$package hash is empty or does not match (manifest '$expected', file '$actual')" >&2
+              return 1
+            fi
+            if [[ -z "$updater_version" ]]; then
+              echo "::error::No updater version in the $folder build manifest" >&2
+              return 1
+            fi
+            jq -n \
+              --arg packageUrl "https://proxy.mutualzz.com/releases/rust/$package" \
+              --arg packageSha256 "$actual" \
+              --arg updaterVersion "$updater_version" \
+              '{packageUrl: $packageUrl, packageSha256: $packageSha256, updaterVersion: $updaterVersion}'
+          }
 
-          EXPECTED=$(jq -r '.checksums.packagePath // empty' "$MANIFEST")
-          ACTUAL=$(sha256sum "release-rust/$PACKAGE" | awk '{print $1}')
-          UPDATER_VERSION=$(jq -r '.updaterVersion // empty' "$MANIFEST")
-          if [[ -z "$EXPECTED" || -z "$ACTUAL" || "$EXPECTED" != "$ACTUAL" ]]; then
-            echo "::error::Package hash is empty or does not match (manifest '$EXPECTED', file '$ACTUAL')"
-            exit 1
-          fi
-          if [[ -z "$UPDATER_VERSION" ]]; then
-            echo "::error::No updater version in the build manifest"
-            exit 1
+          WINDOWS_ASSET=$(asset_json windows "Mutualzz-rust-win-x64-${VERSION}.zip")
+          LINUX_ASSET=null
+          if [[ "$HAS_LINUX" == "true" ]]; then
+            LINUX_ASSET=$(asset_json linux "Mutualzz-rust-linux-x64-${VERSION}.zip")
           fi
 
           jq -n \
             --arg version "$VERSION" \
-            --arg packageUrl "https://proxy.mutualzz.com/releases/rust/$PACKAGE" \
-            --arg packageSha256 "$ACTUAL" \
-            --arg updaterVersion "$UPDATER_VERSION" \
-            '{
-              version: $version,
-              win: {
-                x64: {
-                  packageUrl: $packageUrl,
-                  packageSha256: $packageSha256,
-                  updaterVersion: $updaterVersion
-                }
-              }
-            }' > release-rust/latest-rust.json
+            --argjson windows "$WINDOWS_ASSET" \
+            --argjson linux "$LINUX_ASSET" \
+            '{version: $version, win: {x64: $windows}}
+              + (if $linux == null then {} else {linux: {debian: $linux, appimage: $linux, rpm: $linux, pacman: $linux}} end)' \
+            > release-rust/latest-rust.json
           cat release-rust/latest-rust.json
+          echo "has_linux=$HAS_LINUX" >> "$GITHUB_OUTPUT"
 
       - name: Install R2 upload dependencies
         run: |
@@ -216,21 +376,26 @@ jobs:
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
 
       - name: Upload to R2
-        shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           VERSION: ${{ needs.build-windows.outputs.version }}
+          HAS_LINUX: ${{ steps.manifest.outputs.has_linux }}
         run: |
+          FILES=(--file "windows/Mutualzz-rust-win-x64-${VERSION}.zip")
+          if [[ "$HAS_LINUX" == "true" ]]; then
+            FILES+=(--file "linux/Mutualzz-rust-linux-x64-${VERSION}.zip")
+          fi
           node apps/app/scripts/upload-r2.mjs release-rust release-rust/latest-rust.json \
             --prefix releases/rust \
-            --file "Mutualzz-rust-win-x64-${VERSION}.zip"
+            "${FILES[@]}"
 
   official-release:
     name: Create Official Release
     needs: [build-windows, publish-r2]
+    if: ${{ !cancelled() && needs.publish-r2.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -253,11 +418,15 @@ jobs:
         env:
           OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
           VERSION: ${{ needs.build-windows.outputs.version }}
+          HAS_LINUX: ${{ needs.publish-r2.outputs.has_linux }}
         run: |
           R2="https://proxy.mutualzz.com/releases/rust"
           {
             node .github/scripts/release-notes.mjs desktop-rust-v "$VERSION" rust || echo "::warning::Release notes failed" >&2
             echo "## Downloads"
             echo "- **Windows:** [Zip]($R2/Mutualzz-rust-win-x64-$VERSION.zip)"
+            if [[ "$HAS_LINUX" == "true" ]]; then
+              echo "- **Linux:** [Zip]($R2/Mutualzz-rust-linux-x64-$VERSION.zip)"
+            fi
           } > notes.md
           bash .github/scripts/official-release.sh "desktop-rust-v$VERSION" "Mutualzz Desktop (Rust) v$VERSION" notes.md
