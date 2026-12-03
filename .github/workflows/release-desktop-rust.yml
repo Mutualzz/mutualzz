@@ -398,6 +398,14 @@ jobs:
       - name: Install packaging dependencies
         run: npm install --prefix apps/app/scripts --no-save --no-package-lock archiver@7
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install DMG builder
+        run: python3 -m pip install "dmgbuild==2.0.0"
+
       - name: Assemble, sign and notarize package
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -420,6 +428,7 @@ jobs:
           name: release-rust-macos
           path: |
             apps/app/release-rust/*.zip
+            apps/app/release-rust/*.dmg
             apps/app/release-rust/manifest.json
           if-no-files-found: error
           retention-days: 1
@@ -560,6 +569,7 @@ jobs:
           fi
           if [[ "$HAS_MACOS" == "true" ]]; then
             FILES+=(--file "macos/Mutualzz-rust-mac-universal-${VERSION}.zip")
+            FILES+=(--file "macos/Mutualzz-rust-mac-universal-${VERSION}.dmg")
           fi
           node apps/app/scripts/upload-r2.mjs release-rust release-rust/latest-rust.json \
             --prefix releases/rust \
@@ -603,7 +613,7 @@ jobs:
               echo "- **Linux:** [Zip]($R2/Mutualzz-rust-linux-x64-$VERSION.zip)"
             fi
             if [[ "$HAS_MACOS" == "true" ]]; then
-              echo "- **macOS:** [Zip]($R2/Mutualzz-rust-mac-universal-$VERSION.zip)"
+              echo "- **macOS:** [DMG]($R2/Mutualzz-rust-mac-universal-$VERSION.dmg) · [Zip]($R2/Mutualzz-rust-mac-universal-$VERSION.zip)"
             fi
           } > notes.md
           bash .github/scripts/official-release.sh "desktop-rust-v$VERSION" "Mutualzz Desktop (Rust) v$VERSION" notes.md
