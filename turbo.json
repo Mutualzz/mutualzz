@@ -13,8 +13,16 @@
       "passThroughEnv": [
         "WAYLAND_DISPLAY",
         "XDG_SESSION_TYPE",
-        "XDG_CURRENT_DESKTOP"
+        "XDG_CURRENT_DESKTOP",
+        "VOICE_ENDPOINT",
+        "ANNOUNCED_IP"
       ]
+    },
+    "@mutualzz/mobile#dev": {
+      "cache": false,
+      "persistent": true,
+      "interactive": true,
+      "passThroughEnv": ["EXPO_PACKAGER_PROXY_URL"]
     },
     "lint": {
       "dependsOn": ["^lint"],
