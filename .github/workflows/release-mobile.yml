@@ -56,6 +56,7 @@ jobs:
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           IOS_NOTIFICATION_SERVICE_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_NOTIFICATION_SERVICE_PROVISIONING_PROFILE_BASE64 }}
           IOS_WIDGETS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_WIDGETS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_BROADCAST_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_BROADCAST_PROVISIONING_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
 
@@ -132,6 +133,16 @@ jobs:
             /tmp/widgets_profile.mobileprovision \
             /tmp/widgets_profile.plist)
 
+          echo "Installing screen broadcast extension provisioning profile..."
+          if [[ -z "${IOS_BROADCAST_PROVISIONING_PROFILE_BASE64:-}" ]]; then
+            echo "::error::IOS_BROADCAST_PROVISIONING_PROFILE_BASE64 secret is not set. Create an App Store distribution profile for com.mutualzz.app.broadcast (App Groups: group.com.mutualzz.app) and add it as this secret."
+            exit 1
+          fi
+          BROADCAST_PROFILE_NAME=$(install_provisioning_profile \
+            "$IOS_BROADCAST_PROVISIONING_PROFILE_BASE64" \
+            /tmp/broadcast_profile.mobileprovision \
+            /tmp/broadcast_profile.plist)
+
           CODE_SIGN_IDENTITY=$(security find-identity -v -p codesigning ios-build.keychain \
             | grep -m1 "Apple Distribution" \
             | sed -E 's/.*"(.*)"/\1/')
@@ -156,11 +167,21 @@ jobs:
             exit 1
           fi
 
+          BROADCAST_BUNDLE_ID=$(plutil -extract Entitlements.application-identifier raw -o - /tmp/broadcast_profile.plist \
+            | sed 's/^[^.]*\.//')
+          EXPECTED_BROADCAST_BUNDLE_ID="com.mutualzz.app.broadcast"
+          if [[ "$BROADCAST_BUNDLE_ID" != "$EXPECTED_BROADCAST_BUNDLE_ID" ]]; then
+            echo "::error::Screen broadcast provisioning profile App ID '$BROADCAST_BUNDLE_ID' does not match expected '$EXPECTED_BROADCAST_BUNDLE_ID'. Create an App Store distribution profile for the broadcast App ID and update IOS_BROADCAST_PROVISIONING_PROFILE_BASE64."
+            exit 1
+          fi
+
           echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
           echo "EXTENSION_PROFILE_NAME=$EXTENSION_PROFILE_NAME" >> "$GITHUB_ENV"
           echo "EXTENSION_BUNDLE_ID=$EXTENSION_BUNDLE_ID" >> "$GITHUB_ENV"
           echo "WIDGETS_PROFILE_NAME=$WIDGETS_PROFILE_NAME" >> "$GITHUB_ENV"
           echo "WIDGETS_BUNDLE_ID=$WIDGETS_BUNDLE_ID" >> "$GITHUB_ENV"
+          echo "BROADCAST_PROFILE_NAME=$BROADCAST_PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "BROADCAST_BUNDLE_ID=$BROADCAST_BUNDLE_ID" >> "$GITHUB_ENV"
           echo "CODE_SIGN_IDENTITY=$CODE_SIGN_IDENTITY" >> "$GITHUB_ENV"
           echo "CODE_SIGN_SHA1=$CODE_SIGN_SHA1" >> "$GITHUB_ENV"
 
@@ -206,6 +227,7 @@ jobs:
           verify_certificate_in_profile /tmp/profile.plist "$PROFILE_NAME"
           verify_certificate_in_profile /tmp/extension_profile.plist "$EXTENSION_PROFILE_NAME"
           verify_certificate_in_profile /tmp/widgets_profile.plist "$WIDGETS_PROFILE_NAME"
+          verify_certificate_in_profile /tmp/broadcast_profile.plist "$BROADCAST_PROFILE_NAME"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -416,6 +438,10 @@ jobs:
             echo "::error::Missing targets/voice-live-activity/expo-target.config.js. The voice Live Activity widget target must be present in apps/mobile before prebuild."
             exit 1
           fi
+          if [[ ! -f targets/screen-broadcast/expo-target.config.js ]]; then
+            echo "::error::Missing targets/screen-broadcast/expo-target.config.js. The screen broadcast extension target must be present in apps/mobile before prebuild."
+            exit 1
+          fi
 
           pnpm exec expo prebuild --platform ios --no-install
 
@@ -487,11 +513,16 @@ jobs:
           WIDGETS_TARGET=$(bash .github/scripts/resolve-ios-extension-target.sh \
             "$XCODEPROJ" \
             "$WIDGETS_BUNDLE_ID")
+          BROADCAST_TARGET=$(bash .github/scripts/resolve-ios-extension-target.sh \
+            "$XCODEPROJ" \
+            "$BROADCAST_BUNDLE_ID")
 
           echo "Resolved notification service extension target: $EXTENSION_TARGET"
           echo "Resolved widgets extension target: $WIDGETS_TARGET"
+          echo "Resolved screen broadcast extension target: $BROADCAST_TARGET"
           echo "EXTENSION_TARGET=$EXTENSION_TARGET" >> "$GITHUB_ENV"
           echo "WIDGETS_TARGET=$WIDGETS_TARGET" >> "$GITHUB_ENV"
+          echo "BROADCAST_TARGET=$BROADCAST_TARGET" >> "$GITHUB_ENV"
 
       - name: Apply manual signing to generated Xcode project
         if: matrix.target == 'ios'
@@ -519,7 +550,8 @@ jobs:
             "$CODE_SIGN_IDENTITY" \
             "$MAIN_TARGET=$PROFILE_NAME" \
             "$EXTENSION_TARGET=$EXTENSION_PROFILE_NAME" \
-            "$WIDGETS_TARGET=$WIDGETS_PROFILE_NAME"
+            "$WIDGETS_TARGET=$WIDGETS_PROFILE_NAME" \
+            "$BROADCAST_TARGET=$BROADCAST_PROFILE_NAME"
 
       - name: Archive and export IPA
         if: matrix.target == 'ios'
@@ -565,6 +597,8 @@ jobs:
                   <string>$EXTENSION_PROFILE_NAME</string>
                   <key>$WIDGETS_BUNDLE_ID</key>
                   <string>$WIDGETS_PROFILE_NAME</string>
+                  <key>$BROADCAST_BUNDLE_ID</key>
+                  <string>$BROADCAST_PROFILE_NAME</string>
               </dict>
           </dict>
           </plist>
@@ -685,6 +719,7 @@ jobs:
           Google Play rejects AAB commits until Foreground Service use is declared once in Play Console:
             Policy -> App content -> Foreground service permissions
           Declare microphone FGS (voice channel notification via Notifee).
+          Declare media projection FGS (screen sharing in voice calls, react-native-webrtc MediaProjectionService).
           If the form is missing: upload this AAB once manually via Internal testing, then fill the form.
           After that, CI uploads succeed.
           EOF

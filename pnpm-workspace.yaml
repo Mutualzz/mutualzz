@@ -77,3 +77,4 @@ minimumReleaseAgeExclude:
 patchedDependencies:
   "@expo/ui@56.0.22": patches/@expo__ui@56.0.22.patch
   expo-alternate-app-icons@8.0.0: patches/expo-alternate-app-icons@8.0.0.patch
+  react-native-webrtc@124.0.7: patches/react-native-webrtc@124.0.7.patch

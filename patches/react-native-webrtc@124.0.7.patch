@@ -1,0 +1,37 @@
+diff --git a/ios/RCTWebRTC/SerializeUtils.m b/ios/RCTWebRTC/SerializeUtils.m
+index c4deef1b047cdcb08591b425c16355195cc346e6..fd9012c97cb51088f13e1432ce227cdfae818ed5 100644
+--- a/ios/RCTWebRTC/SerializeUtils.m
++++ b/ios/RCTWebRTC/SerializeUtils.m
+@@ -143,7 +143,11 @@
+     paramsDictionary[@"codecs"] = codecs;
+ 
+     if (params.degradationPreference) {
+-        paramsDictionary[@"degradationPreference"] = params.degradationPreference;
++        NSArray *preferenceNames = @[ @"DISABLED", @"MAINTAIN_FRAMERATE", @"MAINTAIN_RESOLUTION", @"BALANCED" ];
++        NSInteger preferenceIndex = params.degradationPreference.integerValue;
++        if (preferenceIndex >= 0 && preferenceIndex < (NSInteger)preferenceNames.count) {
++            paramsDictionary[@"degradationPreference"] = preferenceNames[preferenceIndex];
++        }
+     }
+ 
+     return paramsDictionary;
+diff --git a/ios/RCTWebRTC/WebRTCModule+Transceivers.m b/ios/RCTWebRTC/WebRTCModule+Transceivers.m
+index 7cc1439b250a902a6d80c708ed8347802331c5d4..6e6e565196e8a6c7b6a56a8f2336af5d7cc9057a 100644
+--- a/ios/RCTWebRTC/WebRTCModule+Transceivers.m
++++ b/ios/RCTWebRTC/WebRTCModule+Transceivers.m
+@@ -241,8 +241,13 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(transceiverSetCodecPreferences : (nonnull
+         encoding.scaleResolutionDownBy = encodingUpdate[@"scaleResolutionDownBy"];
+     }
+ 
+-    if ([options objectForKey:@"degradationPreference"]) {
+-        params.degradationPreference = [options objectForKey:@"degradationPreference"];
++    id preferenceOption = [options objectForKey:@"degradationPreference"];
++    if ([preferenceOption isKindOfClass:[NSString class]]) {
++        NSArray *preferenceNames = @[ @"DISABLED", @"MAINTAIN_FRAMERATE", @"MAINTAIN_RESOLUTION", @"BALANCED" ];
++        NSUInteger preferenceIndex = [preferenceNames indexOfObject:preferenceOption];
++        if (preferenceIndex != NSNotFound) {
++            params.degradationPreference = @(preferenceIndex);
++        }
+     }
+ 
+     return params;

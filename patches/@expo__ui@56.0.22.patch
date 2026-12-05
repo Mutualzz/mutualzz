@@ -1,65 +1,227 @@
+diff --git a/build/community/bottom-sheet/types.d.ts b/build/community/bottom-sheet/types.d.ts
+index 72fc6becbc414c318799e28103d15484ed86f703..1b5464153a52c200a2d4b6f294c204d012cee8bf 100644
+--- a/build/community/bottom-sheet/types.d.ts
++++ b/build/community/bottom-sheet/types.d.ts
+@@ -1,5 +1,5 @@
+ import type { ComponentType, ReactNode, Ref } from 'react';
+-import type { StyleProp, ViewProps, ViewStyle } from 'react-native';
++import type { ColorValue, StyleProp, ViewProps, ViewStyle } from 'react-native';
+ /**
+  * Imperative methods exposed via ref on the `BottomSheet` component.
+  * Compatible with `@gorhom/bottom-sheet` `BottomSheetMethods`.
+@@ -298,6 +298,8 @@ export interface BottomSheetProps {
+      * @remarks This prop is accepted for API compatibility but has no effect on native platforms.
+      */
+     containerStyle?: StyleProp<ViewStyle>;
++    colorScheme?: 'light' | 'dark';
++    scrimColor?: ColorValue;
+     /**
+      * The content to render inside the bottom sheet.
+      */
 diff --git a/src/community/bottom-sheet/BottomSheet.android.tsx b/src/community/bottom-sheet/BottomSheet.android.tsx
-index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..f9a683e8b2329e853a5ec2958de19a1bbd00b8ff 100644
+index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..ffdf2284188bfb60fc99c9ab6d7462a39db86e82 100644
 --- a/src/community/bottom-sheet/BottomSheet.android.tsx
 +++ b/src/community/bottom-sheet/BottomSheet.android.tsx
-@@ -89,6 +89,9 @@ export function BottomSheet(props: BottomSheetProps) {
+@@ -64,6 +64,8 @@ export function BottomSheet(props: BottomSheetProps) {
+     enableDynamicSizing = true,
+     handleComponent,
+     backgroundStyle,
++    colorScheme,
++    scrimColor,
+     children,
+   } = props;
+   const { width } = useWindowDimensions();
+@@ -74,21 +76,37 @@ export function BottomSheet(props: BottomSheetProps) {
+   const maxIndex = snapPointsProp ? snapPointsProp.length - 1 : 0;
+   const containerColor = extractBackgroundColor(backgroundStyle);
+   const internalContextValue = useMemo(() => ({ fitToContents }), [fitToContents]);
++  const maxIndexRef = useRef(maxIndex);
++  maxIndexRef.current = maxIndex;
++  const skipPartiallyRef = useRef(skipPartially);
++  skipPartiallyRef.current = skipPartially;
+   const clampIndex = useCallback(
+-    (index: number) => Math.min(Math.max(index, 0), maxIndex),
+-    [maxIndex]
++    (index: number) => Math.min(Math.max(index, 0), maxIndexRef.current),
++    []
+   );
+ 
+   const [isOpen, setIsOpen] = useState(indexProp >= 0);
+-  // Ref mirrors isOpen for use in snapToIndex without adding it as a useMemo dep
+-  // (adding isOpen to deps would recreate methods on every open/close, destabilizing context)
+   const isOpenRef = useRef(isOpen);
+-  isOpenRef.current = isOpen;
+-  const pendingIndexRef = useRef(indexProp >= 0 ? clampIndex(indexProp) : null);
++  const [presentation, setPresentation] = useState(() => ({
++    key: 0,
++    skipPartiallyExpanded: skipPartially,
++  }));
++  const presentedSkipPartiallyRef = useRef(presentation.skipPartiallyExpanded);
++  const currentIndexRef = useRef(clampIndex(indexProp));
++  const appliedIndexPropRef = useRef(indexProp);
++  const appliedMaxIndexRef = useRef(maxIndex);
+   const sheetRef = useRef<ModalBottomSheetRef>(null);
    // Guards fireCloseCallbacks against double-firing when programmatic hide and
    // a native onDismissRequest race (e.g. swipe-dismiss during auto-close).
    const closedRef = useRef(indexProp < 0);
 +  // While hide() is in flight, ignore onDismissRequest so we don't unmount the
 +  // native sheet mid-animation (which flashes empty and skips the slide).
 +  const programmaticHideRef = useRef(false);
++  const hideGenerationRef = useRef(0);
++  const pendingMoveRef = useRef(false);
++  const moveGenerationRef = useRef(0);
++  const presentationKeyRef = useRef(presentation.key);
++  const mountedRef = useRef(true);
  
    // Stable callback refs
    const onChangeRef = useRef(onChange);
-@@ -106,20 +109,42 @@ export function BottomSheet(props: BottomSheetProps) {
+@@ -98,80 +116,158 @@ export function BottomSheet(props: BottomSheetProps) {
+   const onDismissRef = useRef(onDismiss);
+   onDismissRef.current = onDismiss;
+ 
++  const updateOpen = useCallback((open: boolean) => {
++    isOpenRef.current = open;
++    setIsOpen(open);
++  }, []);
++
++  useEffect(() => {
++    mountedRef.current = true;
++    return () => {
++      mountedRef.current = false;
++      hideGenerationRef.current += 1;
++      moveGenerationRef.current += 1;
++    };
++  }, []);
++
+   const fireCloseCallbacks = useCallback(() => {
+-    if (closedRef.current) return;
++    if (closedRef.current || !mountedRef.current) return;
+     closedRef.current = true;
+     onCloseRef.current?.();
+     onDismissRef.current?.();
      onChangeRef.current?.(-1);
    }, []);
  
 +  const finishHide = useCallback(() => {
 +    programmaticHideRef.current = false;
-+    setIsOpen(false);
-+    pendingIndexRef.current = null;
++    pendingMoveRef.current = false;
++    updateOpen(false);
 +    fireCloseCallbacks();
-+  }, [fireCloseCallbacks]);
++  }, [fireCloseCallbacks, updateOpen]);
 +
 +  const startHide = useCallback(() => {
 +    if (programmaticHideRef.current) return;
-+    if (!sheetRef.current) {
++    const sheet = sheetRef.current;
++    if (!isOpenRef.current || !sheet) {
 +      finishHide();
 +      return;
 +    }
 +    programmaticHideRef.current = true;
-+    sheetRef.current.hide().then(finishHide, finishHide);
++    hideGenerationRef.current += 1;
++    const hideGeneration = hideGenerationRef.current;
++    const settleHide = () => {
++      if (hideGenerationRef.current === hideGeneration) finishHide();
++    };
++    sheet.hide().then(settleHide, settleHide);
 +  }, [finishHide]);
++
++  const moveToIndex = useCallback((index: number) => {
++    const sheet = sheetRef.current;
++    if (!sheet) return;
++    moveGenerationRef.current += 1;
++    const moveGeneration = moveGenerationRef.current;
++    pendingMoveRef.current = true;
++    const settleMove = () => {
++      if (moveGenerationRef.current === moveGeneration) pendingMoveRef.current = false;
++    };
++    const movement =
++      presentedSkipPartiallyRef.current || index === maxIndexRef.current
++        ? sheet.expand()
++        : sheet.partialExpand();
++    movement.then(settleMove, settleMove);
++  }, []);
++
++  const openAtIndex = useCallback(
++    (index: number) => {
++      const clampedIndex = clampIndex(index);
++      currentIndexRef.current = clampedIndex;
++      closedRef.current = false;
++      if (programmaticHideRef.current) {
++        programmaticHideRef.current = false;
++        hideGenerationRef.current += 1;
++      }
++      if (isOpenRef.current) {
++        moveToIndex(clampedIndex);
++        return clampedIndex;
++      }
++      pendingMoveRef.current = false;
++      presentedSkipPartiallyRef.current = skipPartiallyRef.current;
++      presentationKeyRef.current += 1;
++      setPresentation({
++        key: presentationKeyRef.current,
++        skipPartiallyExpanded: presentedSkipPartiallyRef.current,
++      });
++      updateOpen(true);
++      return clampedIndex;
++    },
++    [clampIndex, moveToIndex, updateOpen]
++  );
 +
    // Sync with external index prop changes
    useEffect(() => {
++    if (appliedIndexPropRef.current === indexProp) return;
++    appliedIndexPropRef.current = indexProp;
      if (indexProp === -1) {
 -      pendingIndexRef.current = null;
 -      setIsOpen(false);
 -      fireCloseCallbacks();
-+      if (isOpenRef.current) {
-+        startHide();
-+      } else {
-+        pendingIndexRef.current = null;
-+        fireCloseCallbacks();
-+      }
++      startHide();
      } else if (indexProp >= 0) {
-       pendingIndexRef.current = clampIndex(indexProp);
-       closedRef.current = false;
-+      programmaticHideRef.current = false;
-       setIsOpen(true);
+-      pendingIndexRef.current = clampIndex(indexProp);
+-      closedRef.current = false;
+-      setIsOpen(true);
++      openAtIndex(indexProp);
      }
 -  }, [clampIndex, indexProp, fireCloseCallbacks]);
-+  }, [clampIndex, indexProp, fireCloseCallbacks, startHide]);
++  }, [indexProp, openAtIndex, startHide]);
  
-   const handleDismiss = useCallback(() => {
-+    if (programmaticHideRef.current) return;
-     setIsOpen(false);
-     fireCloseCallbacks();
-   }, [fireCloseCallbacks]);
-@@ -127,16 +152,13 @@ export function BottomSheet(props: BottomSheetProps) {
+-  const handleDismiss = useCallback(() => {
+-    setIsOpen(false);
+-    fireCloseCallbacks();
+-  }, [fireCloseCallbacks]);
++  useEffect(() => {
++    const previousMaxIndex = appliedMaxIndexRef.current;
++    if (previousMaxIndex === maxIndex) return;
++    appliedMaxIndexRef.current = maxIndex;
++    if (!isOpenRef.current || programmaticHideRef.current) return;
++    const previousIndex = currentIndexRef.current;
++    const clampedIndex = clampIndex(previousIndex);
++    const indexChanged = clampedIndex !== previousIndex;
++    const expandedChanged = (previousIndex === previousMaxIndex) !== (clampedIndex === maxIndex);
++    currentIndexRef.current = clampedIndex;
++    if (indexChanged || (expandedChanged && !presentedSkipPartiallyRef.current)) {
++      moveToIndex(clampedIndex);
++    }
++    if (indexChanged) {
++      onChangeRef.current?.(clampedIndex);
++    }
++  }, [clampIndex, maxIndex, moveToIndex]);
++
++  const handleDismiss = useCallback(
++    (presentationKey: number) => {
++      if (presentationKey !== presentationKeyRef.current) return;
++      if (programmaticHideRef.current || pendingMoveRef.current) return;
++      updateOpen(false);
++      fireCloseCallbacks();
++    },
++    [fireCloseCallbacks, updateOpen]
++  );
++
++  const handlePresentationDismiss = useCallback(
++    () => handleDismiss(presentation.key),
++    [handleDismiss, presentation.key]
++  );
+ 
    const methods: BottomSheetMethods = useMemo(() => {
      const snapToIndex = (index: number) => {
        if (index === -1) {
@@ -71,30 +233,39 @@ index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..f9a683e8b2329e853a5ec2958de19a1b
 +        startHide();
          return;
        }
-       const clampedIndex = clampIndex(index);
-       pendingIndexRef.current = clampedIndex;
-       closedRef.current = false;
-+      programmaticHideRef.current = false;
-       if (!isOpenRef.current) {
-         setIsOpen(true);
-       } else if (hasMultipleSnapPoints) {
-@@ -152,26 +174,18 @@ export function BottomSheet(props: BottomSheetProps) {
-       onChangeRef.current?.(clampedIndex);
-     };
- 
+-      const clampedIndex = clampIndex(index);
+-      pendingIndexRef.current = clampedIndex;
+-      closedRef.current = false;
+-      if (!isOpenRef.current) {
+-        setIsOpen(true);
+-      } else if (hasMultipleSnapPoints) {
+-        // Native ModalBottomSheet has two states: partial (~50%) and expanded (full).
+-        // Map index 0 → partialExpand(), last index → expand().
+-        if (clampedIndex === maxIndex) {
+-          sheetRef.current?.expand();
+-        } else {
+-          sheetRef.current?.partialExpand();
+-        }
+-        pendingIndexRef.current = null;
+-      }
+-      onChangeRef.current?.(clampedIndex);
+-    };
+-
 -    const close = () => {
 -      sheetRef.current?.hide().then(() => {
 -        setIsOpen(false);
 -        pendingIndexRef.current = null;
 -        fireCloseCallbacks();
 -      });
--    };
--
++      onChangeRef.current?.(openAtIndex(index));
+     };
+ 
      return {
        snapToIndex,
        snapToPosition: (position: string | number) =>
          snapToIndex(findNearestSnapPointIndex(snapPointsProp, position)),
-       expand: () => snapToIndex(maxIndex),
+-      expand: () => snapToIndex(maxIndex),
++      expand: () => snapToIndex(maxIndexRef.current),
        collapse: () => snapToIndex(0),
 -      close,
 -      forceClose: close,
@@ -105,12 +276,39 @@ index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..f9a683e8b2329e853a5ec2958de19a1b
 +      dismiss: startHide,
      };
 -  }, [clampIndex, maxIndex, hasMultipleSnapPoints, fireCloseCallbacks, snapPointsProp]);
-+  }, [clampIndex, maxIndex, hasMultipleSnapPoints, snapPointsProp, startHide]);
++  }, [openAtIndex, snapPointsProp, startHide]);
  
    useImperativeHandle(ref, () => methods, [methods]);
  
+@@ -186,15 +282,22 @@ export function BottomSheet(props: BottomSheetProps) {
+   return (
+     <BottomSheetInternalContext.Provider value={internalContextValue}>
+       <BottomSheetContext.Provider value={methods}>
+-        <Host style={{ position: 'absolute', width }} pointerEvents="none">
++        <Host
++          key={presentation.key}
++          style={{ position: 'absolute', width }}
++          pointerEvents="none"
++          colorScheme={colorScheme}>
+           <ModalBottomSheet
+             ref={sheetRef}
+-            onDismissRequest={handleDismiss}
+-            skipPartiallyExpanded={skipPartially}
+-            initialFullyExpanded={hasMultipleSnapPoints && pendingIndexRef.current === maxIndex}
++            onDismissRequest={handlePresentationDismiss}
++            skipPartiallyExpanded={presentation.skipPartiallyExpanded}
++            initialFullyExpanded={
++              !presentation.skipPartiallyExpanded && currentIndexRef.current === maxIndex
++            }
+             showDragHandle={handleComponent !== null}
+             sheetGesturesEnabled={enablePanDownToClose}
+             containerColor={containerColor}
++            scrimColor={scrimColor}
+             properties={{
+               shouldDismissOnBackPress: enablePanDownToClose,
+               shouldDismissOnClickOutside: enablePanDownToClose,
 diff --git a/src/community/bottom-sheet/BottomSheet.ios.tsx b/src/community/bottom-sheet/BottomSheet.ios.tsx
-index d9de442f1efd51749ff9a0e661e6979e7915fef1..def9ccb03e0d06b544e5d7ce1cff624cd55861ad 100644
+index d9de442f1efd51749ff9a0e661e6979e7915fef1..dbd837edc9d55ebc961f98e762c9e135c0feec73 100644
 --- a/src/community/bottom-sheet/BottomSheet.ios.tsx
 +++ b/src/community/bottom-sheet/BottomSheet.ios.tsx
 @@ -18,6 +18,7 @@ import {
@@ -121,15 +319,101 @@ index d9de442f1efd51749ff9a0e661e6979e7915fef1..def9ccb03e0d06b544e5d7ce1cff624c
  
  export { useBottomSheet } from './context';
  
-@@ -165,10 +166,16 @@ export function BottomSheet(props: BottomSheetProps) {
+@@ -75,6 +76,8 @@ function findNearestDetentIndex(detents: PresentationDetent[], position: string
+ 
+ // #endregion
+ 
++const CLOSE_FALLBACK_MS = 1000;
++
+ /**
+  * iOS implementation of `BottomSheet` using native SwiftUI sheets.
+  *
+@@ -92,11 +95,14 @@ export function BottomSheet(props: BottomSheetProps) {
+     enableDynamicSizing = true,
+     handleComponent,
+     backgroundStyle,
++    colorScheme,
+     children,
+   } = props;
+   const { width } = useWindowDimensions();
+ 
+   const [isPresented, setIsPresented] = useState(indexProp >= 0);
++  const isPresentedRef = useRef(indexProp >= 0);
++  const closeFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+   const [currentIndex, setCurrentIndex] = useState(Math.max(indexProp, 0));
+   // Ref mirrors currentIndex for use in handleDetentChange without adding it as a useCallback dep
+   const currentIndexRef = useRef(currentIndex);
+@@ -128,30 +134,50 @@ export function BottomSheet(props: BottomSheetProps) {
+     onChangeRef.current?.(-1);
+   }, []);
+ 
++  const updatePresented = useCallback((presented: boolean) => {
++    isPresentedRef.current = presented;
++    setIsPresented(presented);
++  }, []);
++
++  const clearCloseFallbackTimer = useCallback(() => {
++    if (closeFallbackTimerRef.current === null) return;
++    clearTimeout(closeFallbackTimerRef.current);
++    closeFallbackTimerRef.current = null;
++  }, []);
++
++  useEffect(() => clearCloseFallbackTimer, [clearCloseFallbackTimer]);
++
+   // Sync with external index prop changes
+   useEffect(() => {
+     if (indexProp === -1) {
+-      setIsPresented(false);
++      updatePresented(false);
+       fireCloseCallbacks();
+     } else if (indexProp >= 0) {
++      clearCloseFallbackTimer();
+       closedRef.current = false;
+-      setIsPresented(true);
++      updatePresented(true);
+       const clampedIndex = Math.min(indexProp, detents.length - 1);
+       setCurrentIndex(clampedIndex);
+       currentIndexRef.current = clampedIndex;
+     }
+-  }, [indexProp, detents.length, fireCloseCallbacks]);
++  }, [indexProp, detents.length, fireCloseCallbacks, updatePresented, clearCloseFallbackTimer]);
+ 
+   const handlePresentedChange = useCallback(
+     (presented: boolean) => {
+       if (!presented) {
+-        setIsPresented(false);
++        updatePresented(false);
+         fireCloseCallbacks();
+       }
+     },
+-    [fireCloseCallbacks]
++    [fireCloseCallbacks, updatePresented]
+   );
+ 
++  const handleNativeDismiss = useCallback(() => {
++    if (isPresentedRef.current) return;
++    clearCloseFallbackTimer();
++    fireCloseCallbacks();
++  }, [clearCloseFallbackTimer, fireCloseCallbacks]);
++
+   const handleDetentChange = useCallback(
+     (detent: PresentationDetent) => {
+       const newIndex = findDetentIndex(detents, detent);
+@@ -165,30 +191,33 @@ export function BottomSheet(props: BottomSheetProps) {
    );
  
    const methods: BottomSheetMethods = useMemo(() => {
 +    const close = () => {
-+      setIsPresented(false);
-+      setTimeout(() => {
++      clearCloseFallbackTimer();
++      if (!isPresentedRef.current) {
 +        fireCloseCallbacks();
-+      }, 350);
++        return;
++      }
++      updatePresented(false);
++      closeFallbackTimerRef.current = setTimeout(() => {
++        closeFallbackTimerRef.current = null;
++        fireCloseCallbacks();
++      }, CLOSE_FALLBACK_MS);
 +    };
 +
      const snapToIndex = (index: number) => {
@@ -140,7 +424,12 @@ index d9de442f1efd51749ff9a0e661e6979e7915fef1..def9ccb03e0d06b544e5d7ce1cff624c
          return;
        }
        const clampedIndex = Math.min(Math.max(index, 0), detents.length - 1);
-@@ -179,16 +186,6 @@ export function BottomSheet(props: BottomSheetProps) {
++      clearCloseFallbackTimer();
+       closedRef.current = false;
+-      setIsPresented(true);
++      updatePresented(true);
+       currentIndexRef.current = clampedIndex;
+       setCurrentIndex(clampedIndex);
        onChangeRef.current?.(clampedIndex);
      };
  
@@ -157,7 +446,16 @@ index d9de442f1efd51749ff9a0e661e6979e7915fef1..def9ccb03e0d06b544e5d7ce1cff624c
      return {
        snapToIndex,
        snapToPosition: (position: string | number) =>
-@@ -218,6 +215,7 @@ export function BottomSheet(props: BottomSheetProps) {
+@@ -200,7 +229,7 @@ export function BottomSheet(props: BottomSheetProps) {
+       present: () => snapToIndex(0),
+       dismiss: close,
+     };
+-  }, [detents, fireCloseCallbacks]);
++  }, [detents, fireCloseCallbacks, updatePresented, clearCloseFallbackTimer]);
+ 
+   useImperativeHandle(ref, () => methods, [methods]);
+ 
+@@ -218,6 +247,7 @@ export function BottomSheet(props: BottomSheetProps) {
            ]),
        presentationDragIndicator(handleComponent === null ? 'hidden' : 'visible'),
        interactiveDismissDisabled(!enablePanDownToClose),
@@ -165,3 +463,39 @@ index d9de442f1efd51749ff9a0e661e6979e7915fef1..def9ccb03e0d06b544e5d7ce1cff624c
        ...(bg ? [presentationBackground(bg)] : []),
      ];
    }, [
+@@ -233,10 +263,14 @@ export function BottomSheet(props: BottomSheetProps) {
+   return (
+     <BottomSheetInternalContext.Provider value={internalContextValue}>
+       <BottomSheetContext.Provider value={methods}>
+-        <Host style={{ position: 'absolute', width }} pointerEvents="none">
++        <Host
++          style={{ position: 'absolute', width }}
++          pointerEvents="none"
++          colorScheme={colorScheme}>
+           <NativeBottomSheet
+             isPresented={isPresented}
+             onIsPresentedChange={handlePresentedChange}
++            onDismiss={handleNativeDismiss}
+             fitToContents={fitToContents}>
+             <Group modifiers={modifiers}>
+               <RNHostView matchContents={fitToContents}>
+diff --git a/src/community/bottom-sheet/types.ts b/src/community/bottom-sheet/types.ts
+index d7372fcb72e3717329ee8df4e27e2f537f17decb..d638f3b1d0c45c75026f8d825f219472cee9e690 100644
+--- a/src/community/bottom-sheet/types.ts
++++ b/src/community/bottom-sheet/types.ts
+@@ -1,5 +1,5 @@
+ import type { ComponentType, ReactNode, Ref } from 'react';
+-import type { StyleProp, ViewProps, ViewStyle } from 'react-native';
++import type { ColorValue, StyleProp, ViewProps, ViewStyle } from 'react-native';
+ 
+ // #region BottomSheetMethods
+ 
+@@ -342,6 +342,8 @@ export interface BottomSheetProps {
+    * @remarks This prop is accepted for API compatibility but has no effect on native platforms.
+    */
+   containerStyle?: StyleProp<ViewStyle>;
++  colorScheme?: 'light' | 'dark';
++  scrimColor?: ColorValue;
+ 
+   /**
+    * The content to render inside the bottom sheet.
