@@ -42,6 +42,7 @@ allowBuilds:
   esbuild: true
   ffmpeg-static: true
   keytar: true
+  koffi: false
   mediasoup: true
   "@roamhq/wrtc": true
   sharp: true
