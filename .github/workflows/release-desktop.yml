@@ -431,6 +431,9 @@ jobs:
     name: Upload to R2
     needs: [build-binaries]
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      linux_package_sha256: ${{ steps.checksums.outputs.pkg_linux }}
 
     steps:
       - uses: actions/checkout@v4
@@ -610,6 +613,30 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: node apps/app/scripts/upload-r2.mjs release latest.json
+
+  update-aur-package:
+    name: Update Arch Linux package
+    needs: publish-r2
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+
+    steps:
+      - name: Bump mutualzz-aur
+        env:
+          FORGEJO_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
+          VERSION: ${{ needs.publish-r2.outputs.version }}
+          PACKAGE_SHA256: ${{ needs.publish-r2.outputs.linux_package_sha256 }}
+        run: |
+          pacman -Syu --noconfirm --needed git
+          useradd -m builder
+          git config --system --add safe.directory '*'
+          git clone "https://${FORGEJO_TOKEN}@git.mutualzz.com/mutualzz/mutualzz-aur.git" /home/builder/mutualzz-aur
+          cd /home/builder/mutualzz-aur
+          git config user.name "Mutualzz"
+          git config user.email "contact@mutualzz.com"
+          chown -R builder:builder /home/builder/mutualzz-aur
+          runuser -u builder -- ./bump.sh "$VERSION" "$PACKAGE_SHA256"
+          git push origin HEAD:master
 
   official-release:
     name: Create Official Release
