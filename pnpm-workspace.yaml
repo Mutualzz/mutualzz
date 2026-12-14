@@ -49,6 +49,7 @@ allowBuilds:
   unrs-resolver: true
   zlib-sync: true
   core-js: set this to true or false
+  onnxruntime-node: false
 
 nodeLinker: hoisted
 shamefullyHoist: true
