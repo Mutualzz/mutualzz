@@ -84,6 +84,10 @@ jobs:
           --filter=@mutualzz/voice
           --filter=@mutualzz/app
 
+      - name: Get ffmpeg for the frame tests
+        working-directory: node_modules/ffmpeg-static
+        run: node install.js
+
       - name: Server tests
         run: pnpm --filter @mutualzz/server test
 
