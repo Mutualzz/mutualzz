@@ -75,7 +75,7 @@ index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..ffdf2284188bfb60fc99c9ab6d7462a3
  
    // Stable callback refs
    const onChangeRef = useRef(onChange);
-@@ -98,80 +116,158 @@ export function BottomSheet(props: BottomSheetProps) {
+@@ -98,80 +116,159 @@ export function BottomSheet(props: BottomSheetProps) {
    const onDismissRef = useRef(onDismiss);
    onDismissRef.current = onDismiss;
  
@@ -257,7 +257,8 @@ index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..ffdf2284188bfb60fc99c9ab6d7462a3
 -        pendingIndexRef.current = null;
 -        fireCloseCallbacks();
 -      });
-+      onChangeRef.current?.(openAtIndex(index));
++      const openedIndex = openAtIndex(index);
++      onChangeRef.current?.(openedIndex);
      };
  
      return {
@@ -280,7 +281,7 @@ index f60ae61bf0c9023d41c55cdca2d9af0de7291a92..ffdf2284188bfb60fc99c9ab6d7462a3
  
    useImperativeHandle(ref, () => methods, [methods]);
  
-@@ -186,15 +282,22 @@ export function BottomSheet(props: BottomSheetProps) {
+@@ -186,15 +283,22 @@ export function BottomSheet(props: BottomSheetProps) {
    return (
      <BottomSheetInternalContext.Provider value={internalContextValue}>
        <BottomSheetContext.Provider value={methods}>
