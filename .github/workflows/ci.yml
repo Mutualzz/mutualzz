@@ -88,6 +88,10 @@ jobs:
         working-directory: node_modules/ffmpeg-static
         run: node install.js
 
+      - name: Get the regex engine for the AutoMod tests
+        working-directory: node_modules/re2
+        run: npm run install
+
       - name: Server tests
         run: pnpm --filter @mutualzz/server test
 
