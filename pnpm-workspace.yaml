@@ -45,6 +45,7 @@ allowBuilds:
   koffi: false
   mediasoup: true
   "@roamhq/wrtc": true
+  re2: true
   sharp: true
   unrs-resolver: true
   zlib-sync: true

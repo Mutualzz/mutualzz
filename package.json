@@ -30,6 +30,7 @@
     "node-gyp": "^12.3.0",
     "prettier": "^3.8.3",
     "prettier-plugin-organize-imports": "^4.3.0",
+    "react-doctor": "0.9.23",
     "turbo": "^2.9.16",
     "typescript": "~6.0.3"
   },
