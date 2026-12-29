@@ -1113,6 +1113,39 @@ importers:
         specifier: ^0.22.1
         version: 0.22.3(oxc-resolver@11.25.1)(tsx@4.22.4)(typescript@6.0.3)
 
+  packages/api-types:
+    devDependencies:
+      '@mutualzz/bitfield':
+        specifier: workspace:*
+        version: link:../bitfield
+      '@mutualzz/i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@mutualzz/types':
+        specifier: workspace:*
+        version: link:../types
+      '@mutualzz/validators':
+        specifier: workspace:*
+        version: link:../validators
+      '@types/node':
+        specifier: ^25.9.1
+        version: 25.9.3
+      bunchee:
+        specifier: ^6.10.0
+        version: 6.11.0(typescript@6.0.3)
+      prettier:
+        specifier: ^3.8.3
+        version: 3.8.4
+      tsx:
+        specifier: ^4.22.4
+        version: 4.22.4
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+
   packages/bitfield:
     devDependencies:
       '@mutualzz/eslint-config':
@@ -17962,7 +17995,7 @@ snapshots:
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
       '@jridgewell/trace-mapping': 0.3.31
 
   '@jridgewell/remapping@2.3.5':
@@ -17984,12 +18017,12 @@ snapshots:
   '@jridgewell/trace-mapping@0.3.31':
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
 
   '@jridgewell/trace-mapping@0.3.9':
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
 
   '@juggle/resize-observer@3.4.0': {}
 
@@ -19316,7 +19349,7 @@ snapshots:
     dependencies:
       '@types/estree': 1.0.9
       estree-walker: 2.0.2
-      picomatch: 4.0.4
+      picomatch: 4.0.7
     optionalDependencies:
       rollup: 4.62.0
 
@@ -21562,7 +21595,7 @@ snapshots:
       clean-css: 5.3.3
       magic-string: 0.30.21
       nanospinner: 1.2.2
-      picomatch: 4.0.4
+      picomatch: 4.0.7
       pretty-bytes: 5.6.0
       rollup: 4.62.0
       rollup-plugin-dts: 6.4.1(rollup@4.62.0)(typescript@6.0.3)
@@ -23038,7 +23071,7 @@ snapshots:
 
   esrap@2.4.2(@typescript-eslint/types@8.61.1):
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
     optionalDependencies:
       '@typescript-eslint/types': 8.61.1
 
@@ -25490,7 +25523,7 @@ snapshots:
 
   magic-string@0.30.21:
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
 
   magic-string@1.5.3:
     dependencies:
@@ -27865,7 +27898,7 @@ snapshots:
   rollup-plugin-dts@6.4.1(rollup@4.62.0)(typescript@6.0.3):
     dependencies:
       '@jridgewell/remapping': 2.3.5
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
       convert-source-map: 2.0.0
       magic-string: 0.30.21
       rollup: 4.62.0

@@ -73,3 +73,9 @@
 [submodule "apps/monitor"]
 	path = apps/monitor
 	url = https://git.mutualzz.com/mutualzz/monitor.git
+[submodule "packages/api-types"]
+	path = packages/api-types
+	url = https://git.mutualzz.com/mutualzz/api-types.git
+[submodule "apps/docs"]
+	path = apps/docs
+	url = https://git.mutualzz.com/mutualzz/docs.git
