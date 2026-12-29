@@ -1,0 +1,84 @@
+name: Deploy Docs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-docs
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy docs to Netlify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+      SITE_ID: ${{ vars.NETLIFY_DOCS_SITE_ID }}
+
+    steps:
+      - name: Check the branch and the site ID
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/master" ]]; then
+            echo "::error::The docs must be deployed from master (got $GITHUB_REF)"
+            exit 1
+          fi
+          if [[ -z "$SITE_ID" ]]; then
+            echo "::error::Add the repository variable NETLIFY_DOCS_SITE_ID first"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init needed submodules
+        run: |
+          git submodule update --init --jobs 8 \
+            ./apps/docs \
+            ./packages/api-types \
+            ./packages/bitfield \
+            ./packages/i18n \
+            ./packages/logger \
+            ./packages/types \
+            ./packages/validators \
+            ./tooling/eslint-config
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Stub lockfile file deps (mobile not checked out)
+        run: bash .github/scripts/ensure-pnpm-file-deps.sh
+
+      - name: Install dependencies
+        run: >
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter @mutualzz/docs...
+
+      - name: Build the packages it reads
+        run: >
+          pnpm turbo run build --ui=stream
+          --filter='@mutualzz/docs^...'
+
+      - name: Build
+        run: pnpm --filter @mutualzz/docs build
+
+      - name: Typecheck
+        run: pnpm --filter @mutualzz/docs typecheck
+
+      - name: Copy the site out of the repo
+        run: cp -r apps/docs/dist "$RUNNER_TEMP/docs-site"
+
+      - name: Deploy to Netlify
+        working-directory: ${{ runner.temp }}/docs-site
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: pnpm dlx --package=netlify-cli@27 netlify deploy --prod --no-build --dir=. --site="$SITE_ID" --message "Docs from ${GITHUB_SHA::7}"
