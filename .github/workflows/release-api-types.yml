@@ -26,6 +26,12 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      on_npm: ${{ steps.version.outputs.on_npm }}
+      on_nuget: ${{ steps.version.outputs.on_nuget }}
+      on_crates: ${{ steps.version.outputs.on_crates }}
+      crate_exists: ${{ steps.version.outputs.crate_exists }}
 
     steps:
       - uses: actions/checkout@v4
@@ -50,22 +56,57 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
       - name: Check the version
+        id: version
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./packages/api-types/package.json').version")
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/@mutualzz%2fapi-types/$VERSION")
-          case "$STATUS" in
-            404) echo "Releasing @mutualzz/api-types $VERSION" ;;
-            200)
-              echo "::error::$VERSION is already on npm. Raise the version in packages/api-types/package.json first."
-              exit 1
-              ;;
-            *)
-              echo "::error::npm answered with $STATUS"
-              exit 1
-              ;;
-          esac
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          fetch() {
+            local status
+            status=$(curl -s -o "$RUNNER_TEMP/answer" -w "%{http_code}" "$1")
+            case "$status" in
+              200) cat "$RUNNER_TEMP/answer" ;;
+              404) ;;
+              *)
+                echo "::error::$1 answered with $status" >&2
+                return 1
+                ;;
+            esac
+          }
+
+          NPM=$(fetch "https://registry.npmjs.org/@mutualzz%2fapi-types")
+          NUGET=$(fetch "https://api.nuget.org/v3-flatcontainer/mutualzz.apitypes/index.json")
+          CRATES=$(fetch "https://index.crates.io/mu/tu/mutualzz-api-types")
+
+          has() { [[ -n "$1" ]] && jq -se --arg version "$VERSION" "$2" <<<"$1" >/dev/null; }
+          ON_NPM=false ON_NUGET=false ON_CRATES=false CRATE_EXISTS=false
+          if has "$NPM" 'any(.[]; .versions[$version])'; then ON_NPM=true; fi
+          if has "$NUGET" 'any(.[].versions[]; . == $version)'; then ON_NUGET=true; fi
+          if has "$CRATES" 'any(.[]; .vers == $version)'; then ON_CRATES=true; fi
+          if [[ -n "$CRATES" ]]; then CRATE_EXISTS=true; fi
+
+          {
+            echo "on_npm=$ON_NPM"
+            echo "on_nuget=$ON_NUGET"
+            echo "on_crates=$ON_CRATES"
+            echo "crate_exists=$CRATE_EXISTS"
+          } >> "$GITHUB_OUTPUT"
+          echo "$VERSION: npm $ON_NPM, NuGet $ON_NUGET, crates.io $ON_CRATES"
+
+          if [[ "$CRATE_EXISTS" == false ]]; then
+            echo "::warning::mutualzz-api-types isn't on crates.io yet. The first version has to be published by hand with cargo publish, so this run skips it."
+          fi
+          if [[ "$ON_NPM" == true && "$ON_NUGET" == true && ( "$ON_CRATES" == true || "$CRATE_EXISTS" == false ) ]]; then
+            echo "::error::$VERSION is already published. Raise the version in packages/api-types/package.json and run generate first."
+            exit 1
+          fi
 
       - name: Enable Corepack
         run: corepack enable
@@ -91,7 +132,7 @@ jobs:
       - name: Report changes since the last commit
         run: |
           if [[ -n "$(git -C packages/api-types status --porcelain)" ]]; then
-            echo "::warning::The committed types were out of date. npm gets the new ones. Run generate and commit them too."
+            echo "::warning::The committed types were out of date. The release gets the new ones. Run generate and commit them too."
             git -C packages/api-types diff --stat
           fi
 
@@ -101,22 +142,109 @@ jobs:
       - name: Build
         run: pnpm --filter @mutualzz/api-types build
 
-      - name: Pack
+      - name: Pack for npm
         working-directory: packages/api-types
         run: |
           mkdir -p "$GITHUB_WORKSPACE/release"
           npm pack --ignore-scripts --pack-destination "$GITHUB_WORKSPACE/release"
 
+      - name: Pack for NuGet
+        run: >
+          dotnet pack packages/api-types/csharp/Mutualzz.ApiTypes.csproj
+          -c Release -o release --nologo -warnaserror
+
+      - name: Test the Rust crate
+        working-directory: packages/api-types/rust
+        run: |
+          cargo test
+          cargo package --allow-dirty
+          mkdir -p "$GITHUB_WORKSPACE/release/rust"
+          cp -r Cargo.toml LICENSE README.md src "$GITHUB_WORKSPACE/release/rust"
+
+      - name: Check and pack the C++ header
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo '#include <mutualzz/api_types.hpp>' |
+            g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -fsyntax-only \
+              -I packages/api-types/cpp/include -x c++ -
+          cp packages/api-types/LICENSE packages/api-types/cpp/LICENSE
+          tar -czf "release/mutualzz-api-types-cpp-$VERSION.tar.gz" \
+            --transform 's,^cpp,mutualzz-api-types,' \
+            -C packages/api-types cpp
+
       - uses: actions/upload-artifact@v4
         with:
           name: api-types
-          path: release/*.tgz
+          path: release
           if-no-files-found: error
           retention-days: 1
 
-  publish:
-    name: Publish to npm
+  official-release:
+    name: Create Official Release
     needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-types
+          path: release
+
+      - name: Create official release
+        env:
+          OFFICIAL_TOKEN: ${{ secrets.OFFICIAL_RELEASE_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          FILE="mutualzz-api-types-cpp-$VERSION.tar.gz"
+          URL="https://git.mutualzz.com/mutualzz/mutualzz/releases/download/api-types-v$VERSION/$FILE"
+          if curl -sfIL -o /dev/null "$URL"; then
+            echo "$FILE is already on the release"
+            exit 0
+          fi
+
+          cat > notes.md <<EOF
+          Names, numbers and routes of the Mutualzz bot API. The npm package also has the types.
+
+          **TypeScript and JavaScript**
+          \`\`\`sh
+          npm install @mutualzz/api-types@$VERSION
+          \`\`\`
+
+          **C#**
+          \`\`\`sh
+          dotnet add package Mutualzz.ApiTypes --version $VERSION
+          \`\`\`
+
+          **Rust**
+          \`\`\`sh
+          cargo add mutualzz-api-types@$VERSION
+          \`\`\`
+
+          **C++**
+          \`\`\`cmake
+          FetchContent_Declare(mutualzz-api-types URL $URL)
+          \`\`\`
+
+          The [documentation](https://docs.mutualzz.com) shows how to build a bot.
+          EOF
+          bash .github/scripts/official-release.sh "api-types-v$VERSION" "Mutualzz API Types v$VERSION" notes.md "release/$FILE"
+          curl -sfIL -o /dev/null "$URL" || {
+            echo "::error::$FILE can't be downloaded from the release"
+            exit 1
+          }
+
+  publish-npm:
+    name: Publish to npm
+    needs: [build, official-release]
+    if: needs.build.outputs.on_npm == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -136,3 +264,63 @@ jobs:
 
       - name: Publish
         run: npm publish ./release/*.tgz --access public
+
+  publish-nuget:
+    name: Publish to NuGet
+    needs: [build, official-release]
+    if: needs.build.outputs.on_nuget == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-types
+          path: release
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: NuGet login
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Publish
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: >
+          dotnet nuget push release/Mutualzz.ApiTypes.*.nupkg
+          --api-key "$NUGET_API_KEY"
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [build, official-release]
+    if: needs.build.outputs.crate_exists == 'true' && needs.build.outputs.on_crates == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-types
+          path: release
+
+      - name: crates.io login
+        id: login
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish
+        working-directory: release/rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.login.outputs.token }}
+        run: cargo publish
