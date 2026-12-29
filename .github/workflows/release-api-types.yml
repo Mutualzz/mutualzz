@@ -1,0 +1,138 @@
+name: Release API Types
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-api-types-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  assert-master:
+    name: Require master
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if not master
+        run: |
+          if [[ "${{ github.ref }}" != "refs/heads/master" ]]; then
+            echo "::error::Releases must be dispatched from master (got ${{ github.ref }})"
+            exit 1
+          fi
+
+  build:
+    name: Generate and build
+    needs: [assert-master]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init needed submodules
+        run: |
+          git submodule update --init --jobs 8 \
+            ./apps/docs \
+            ./apps/server \
+            ./packages/api-types \
+            ./packages/bitfield \
+            ./packages/i18n \
+            ./packages/logger \
+            ./packages/types \
+            ./packages/validators \
+            ./tooling/eslint-config
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check the version
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./packages/api-types/package.json').version")
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/@mutualzz%2fapi-types/$VERSION")
+          case "$STATUS" in
+            404) echo "Releasing @mutualzz/api-types $VERSION" ;;
+            200)
+              echo "::error::$VERSION is already on npm. Raise the version in packages/api-types/package.json first."
+              exit 1
+              ;;
+            *)
+              echo "::error::npm answered with $STATUS"
+              exit 1
+              ;;
+          esac
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Stub lockfile file deps (mobile not checked out)
+        run: bash .github/scripts/ensure-pnpm-file-deps.sh
+
+      - name: Install dependencies
+        run: >
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter @mutualzz/server...
+          --filter @mutualzz/api-types...
+
+      - name: Build the packages it reads
+        run: >
+          pnpm turbo run build --ui=stream
+          --filter='@mutualzz/server^...'
+          --filter='@mutualzz/api-types^...'
+
+      - name: Generate
+        run: pnpm --filter @mutualzz/api-types generate
+
+      - name: Report changes since the last commit
+        run: |
+          if [[ -n "$(git -C packages/api-types status --porcelain)" ]]; then
+            echo "::warning::The committed types were out of date. npm gets the new ones. Run generate and commit them too."
+            git -C packages/api-types diff --stat
+          fi
+
+      - name: Test
+        run: pnpm --filter @mutualzz/api-types test
+
+      - name: Build
+        run: pnpm --filter @mutualzz/api-types build
+
+      - name: Pack
+        working-directory: packages/api-types
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          npm pack --ignore-scripts --pack-destination "$GITHUB_WORKSPACE/release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-types
+          path: release/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish to npm
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-types
+          path: release
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+
+      - name: Publish
+        run: npm publish ./release/*.tgz --access public
